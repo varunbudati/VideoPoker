@@ -8,6 +8,9 @@ const CARDSINDECK = 52;
 const INITCHIPS = 1000;
 const INITMINBET = 10;
 const MAX_BET_MULTIPLIER = 5;
+const SCORE_KEY = 'videopoker.score';
+const THEME_KEY = 'videopoker.theme';
+const OLD_THEME_KEY = 'videoPokerTheme';
 
 // Card suits
 const CLUBS = 0;
@@ -33,9 +36,6 @@ const ACE = 13;
 // Game variants
 const AllAmerican = 0;
 const TensOrBetter = 1;
-const BonusPoker = 2;
-const DoubleBonus = 3;
-const DoubleBonusBonus = 4;
 const JacksOrBetter = 5;    // default
 const JacksOrBetter95 = 6;
 const JacksOrBetter86 = 7;
@@ -71,6 +71,7 @@ let minbet = INITMINBET;
 let bet = INITMINBET;
 let betmultiplier = 1;
 let firstDeal = true; // Whether we're on the first deal or the second
+let outOfCredits = false;
 
 // Game handnames
 const handname = [
@@ -114,6 +115,9 @@ const gameSelect = document.getElementById('game-select');
 const handResult = document.getElementById('hand-result');
 const increaseBetBtn = document.getElementById('increase-bet');
 const decreaseBetBtn = document.getElementById('decrease-bet');
+const gameMessage = document.getElementById('game-message');
+const resetBtn = document.getElementById('reset-btn');
+const paytableLabel = document.getElementById('paytable-last-label');
 const cardElements = Array.from({ length: CARDS }, (_, i) => document.getElementById(`card${i}`));
 
 // Initialize the game
@@ -123,6 +127,7 @@ document.addEventListener('DOMContentLoaded', () => {
     increaseBetBtn.addEventListener('click', increaseBet);
     decreaseBetBtn.addEventListener('click', decreaseBet);
     gameSelect.addEventListener('change', changeGameType);
+    resetBtn.addEventListener('click', resetGame);
     
     // Set up cards click handlers for holding
     cardElements.forEach((card, index) => {
@@ -132,9 +137,78 @@ document.addEventListener('DOMContentLoaded', () => {
     // Initialize the deck
     initializeDeck();
     
+    // Restore the saved balance
+    loadScore();
+    clampBet();
+    
     // Update the UI
     updateUI();
+    checkOutOfCredits();
 });
+
+/**
+ * Save the balance so it survives a reload
+ */
+function saveScore() {
+    try {
+        localStorage.setItem(SCORE_KEY, String(score));
+    } catch (e) {
+        // Storage may be unavailable; the game still works without it
+    }
+}
+
+/**
+ * Restore the balance saved by an earlier visit
+ */
+function loadScore() {
+    try {
+        const saved = parseInt(localStorage.getItem(SCORE_KEY), 10);
+        if (Number.isFinite(saved) && saved >= 0) {
+            score = saved;
+            score_low = Math.min(score_low, score);
+            score_high = Math.max(score_high, score);
+        }
+    } catch (e) {
+        // Ignore storage errors
+    }
+}
+
+/**
+ * Show a message in the page
+ */
+function showMessage(text) {
+    gameMessage.textContent = text;
+    gameMessage.classList.toggle('visible', text !== '');
+}
+
+/**
+ * Lower the bet so it never exceeds the balance
+ */
+function clampBet() {
+    while (betmultiplier > 1 && bet > score) {
+        betmultiplier--;
+        bet = betmultiplier * minbet;
+    }
+}
+
+/**
+ * Show the out-of-credits state if the balance cannot cover the minimum bet
+ */
+function checkOutOfCredits() {
+    if (!firstDeal || score >= minbet) {
+        outOfCredits = false;
+        resetBtn.hidden = true;
+        dealButton.disabled = false;
+        return false;
+    }
+    outOfCredits = true;
+    dealButton.disabled = true;
+    resetBtn.hidden = false;
+    showMessage(`Out of credits after ${hands} hand${hands === 1 ? '' : 's'}.` +
+        (score_high > INITCHIPS ? ` Your peak balance was ${score_high}.` : '') +
+        ' Press Reset to start again with ' + INITCHIPS + ' credits.');
+    return true;
+}
 
 /**
  * Initialize the deck of cards
@@ -158,7 +232,16 @@ function initializeDeck() {
  * Deal a new hand or replace non-held cards
  */
 function onDealClick() {
+    if (outOfCredits) return;
     if (firstDeal) {
+        // Never bet more than the balance
+        clampBet();
+        if (score < bet) {
+            checkOutOfCredits();
+            updateBetDisplay();
+            return;
+        }
+        showMessage('');
         // First deal: new hand
         dealNewHand();
         dealButton.textContent = "DRAW";
@@ -188,9 +271,13 @@ function dealNewHand() {
     // Reset the held state of all cards
     cardElements.forEach(card => card.classList.remove('held'));
     
+    // Clear the previous paytable highlight
+    document.querySelectorAll('.paytable table tr').forEach(row => row.classList.remove('active'));
+    
     // Deduct bet
     score -= bet;
     updateScoreDisplay();
+    updateBetDisplay();
     
     // Reset deck
     deck.forEach(card => card.gone = 0);
@@ -270,27 +357,12 @@ function replaceDraw() {
     // Update score display
     updateScoreDisplay();
     
-    // Check for game over
-    if (score < minbet) {
-        // Try to decrease bet
-        while (score < bet && betmultiplier > 1) {
-            betmultiplier--;
-            bet = betmultiplier * minbet;
-        }
-        
-        if (score < bet) {
-            // Game over
-            setTimeout(() => {
-                alert(`Game Over! You ran out of chips after playing ${hands} hands.\n${score_high > INITCHIPS ? `At one point, you had ${score_high} chips.` : ''}`);
-                resetGame();
-            }, 1000);
-        } else {
-            // Alert player bet has been reduced
-            setTimeout(() => {
-                alert(`You are low on chips. Your bet has been reduced to ${bet}.`);
-                updateBetDisplay();
-            }, 1000);
-        }
+    // Keep the bet within the balance, and handle running out of credits
+    const oldBet = bet;
+    clampBet();
+    updateBetDisplay();
+    if (!checkOutOfCredits() && bet !== oldBet) {
+        showMessage(`You are low on chips. Your bet has been reduced to ${bet}.`);
     }
 }
 
@@ -328,7 +400,8 @@ function displayCard(index, card) {
  * Increase the bet amount
  */
 function increaseBet() {
-    if (firstDeal && betmultiplier < MAX_BET_MULTIPLIER) {
+    if (firstDeal && !outOfCredits && betmultiplier < MAX_BET_MULTIPLIER &&
+        (betmultiplier + 1) * minbet <= score) {
         betmultiplier++;
         bet = betmultiplier * minbet;
         updateBetDisplay();
@@ -358,6 +431,7 @@ function updateBetDisplay() {
  */
 function updateScoreDisplay() {
     scoreDisplay.textContent = score;
+    saveScore();
 }
 
 /**
@@ -437,9 +511,14 @@ function setGamePaytable(gameType) {
             paytable[FLUSH] = 5;
             break;
         case AllAmerican:
+            // 8/8/8 All American, 1-coin schedule (Wizard of Odds)
+            paytable[STRFL] = 200;
+            paytable[FOURK] = 40;
             paytable[FULL] = 8;
             paytable[FLUSH] = 8;
             paytable[STR] = 8;
+            paytable[THREEK] = 3;
+            paytable[TWOPAIR] = 1;
             paytable[PAIR] = 1;
             break;
         case TensOrBetter:
@@ -456,6 +535,7 @@ function setGamePaytable(gameType) {
  * Update the paytable display on the screen
  */
 function updatePaytableDisplay() {
+    paytableLabel.textContent = game === TensOrBetter ? 'Tens or Better' : 'Jacks or Better';
     const paytableRows = document.querySelectorAll('.paytable table tr');
     for (let i = 0; i < paytableRows.length; i++) {
         const cells = paytableRows[i].querySelectorAll('td');
@@ -485,7 +565,12 @@ function resetGame() {
     bet = INITMINBET;
     betmultiplier = 1;
     firstDeal = true;
+    outOfCredits = false;
     dealButton.textContent = "DEAL";
+    showMessage('');
+    resetBtn.hidden = true;
+    dealButton.disabled = false;
+    document.querySelectorAll('.paytable table tr').forEach(row => row.classList.remove('active'));
     
     // Reset UI
     updateUI();
@@ -691,7 +776,14 @@ const themeToggleBtn = document.getElementById('theme-toggle-btn');
 
 // Check for saved theme preference or use default dark theme
 function loadThemePreference() {
-    const savedTheme = localStorage.getItem('videoPokerTheme');
+    // Migrate the old un-namespaced key
+    let savedTheme = localStorage.getItem(THEME_KEY);
+    const oldTheme = localStorage.getItem(OLD_THEME_KEY);
+    if (savedTheme === null && oldTheme !== null) {
+        savedTheme = oldTheme;
+        localStorage.setItem(THEME_KEY, oldTheme);
+    }
+    if (oldTheme !== null) localStorage.removeItem(OLD_THEME_KEY);
     if (savedTheme === 'light') {
         document.documentElement.classList.add('light-theme');
     }
@@ -704,7 +796,7 @@ function toggleTheme() {
     
     // Save the preference to localStorage
     const isLightTheme = document.documentElement.classList.contains('light-theme');
-    localStorage.setItem('videoPokerTheme', isLightTheme ? 'light' : 'dark');
+    localStorage.setItem(THEME_KEY, isLightTheme ? 'light' : 'dark');
 }
 
 // Add event listener to the theme toggle button
