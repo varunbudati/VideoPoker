@@ -2,6 +2,8 @@
 
 A browser-based Video Poker game that simulates the popular casino game with multiple variants.
 
+Play it in your browser at [varunbudati.com/projects/video-poker](https://varunbudati.com/projects/video-poker).
+
 ![NVIDIA_Overlay_2MBj2E2nPE](https://github.com/user-attachments/assets/31c13a69-2e68-4b55-ba6f-b03217f0b54c)
 
 
